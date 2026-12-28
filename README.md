@@ -1,6 +1,6 @@
 # Automatic Video Still Frame Extractor
 
-Disclaimer: AI was extensively used in the makings of these simple scripts, since I am not a coder.
+Disclaimer: AI was extensively used in the making of these simple scripts, since I am not a coder.
 
 A simple script that looks recursively through a selected folder, looks for video files, and extracts a desired amount of stills evenly distributed across them. There's also another useful script inside the extracted\_frames folder, that immediately flattens all the exported still folders into one, allowing for an easier global visualization of the stills on the same place.
 
