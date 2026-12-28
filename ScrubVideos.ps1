@@ -16,6 +16,25 @@ $Complete = [System.Collections.Generic.List[string]]::new()
 $ExitCode = 0
 $Timer = [System.Diagnostics.Stopwatch]::StartNew()
 
+function Show-RunningErrorCounts {
+    $ErrorFileCountNow = @(
+        $Errors |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_.File) } |
+            Select-Object -ExpandProperty File -Unique
+    ).Count
+
+    $MajorErrorFileCountNow = @(
+        $Errors |
+            Where-Object {
+                $_.Type -eq 'Corrupt NAL data' -and
+                -not [string]::IsNullOrWhiteSpace($_.File)
+            } |
+            Select-Object -ExpandProperty File -Unique
+    ).Count
+
+    Write-Host "Errors so far: $ErrorFileCountNow files; $MajorErrorFileCountNow with major NAL errors." -ForegroundColor Red
+}
+
 $LogStamp = Get-Date -Format 'yyyy-MM-dd-HH-mm-ss'
 $LogsDirectory = Join-Path $LaunchDirectory 'logs'
 	if (-not (Test-Path -LiteralPath $LogsDirectory)) {
@@ -38,6 +57,20 @@ try {
 
     $HwAccelArgs = @()
 
+Write-Host
+Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+Write-Host '               VIDEO FRAME SAMPLER                 ' -ForegroundColor Cyan
+Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+Write-Host
+Write-Host 'Recursively samples frames from video files'
+Write-Host 'and saves them for easy review.' -ForegroundColor Gray
+Write-Host
+Write-Host "Output: $OutputDirectory" -ForegroundColor Gray
+Write-Host
+Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+Write-Host '                  SCRIPT SETTINGS                   ' -ForegroundColor Cyan
+Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+Write-Host
 $EnableAnswer = Read-Host 'Enable hardware acceleration? (Y/N)'
 if ($EnableAnswer -match '^(?i)y(es)?$') {
     $HwAccelOutput = @(& $FFmpeg -hide_banner -hwaccels 2>&1)
@@ -68,20 +101,44 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
             $SelectedHwAccel = $HwAccelOptions[$SelectedIndex - 1]
             $HwAccelArgs = @('-hwaccel', $SelectedHwAccel)
             Write-Host
-            Write-Host "Hardware acceleration enabled: $SelectedHwAccel"
+            Write-Host "Hardware acceleration enabled: $SelectedHwAccel"  -ForegroundColor Green
             Write-Host
         }
     }
 
-    if (-not $Root) {
-        $Root = Read-Host 'Folder to scan recursively'
+if (-not $Root) {
+        $Root = Read-Host 'Folder path (wildcards accepted)'
     }
-    if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
-        throw "Folder not found: $Root"
-    }
-    $Root = (Resolve-Path -LiteralPath $Root).Path
+    Write-Host
+    if ($Root -match '[*?]') {
+        $ScanRoots = @(
+            Get-ChildItem -Path $Root -Directory -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName
+        )
+        $Folders = @(
+            foreach ($ScanRoot in $ScanRoots) {
+                Get-Item -LiteralPath $ScanRoot
+                Get-ChildItem -LiteralPath $ScanRoot -Directory -Recurse -ErrorAction SilentlyContinue
+            }
+        ) | Sort-Object -Property FullName -Unique
 
-    $FrameInput = Read-Host 'Frames to extract per movie [25]'
+        $FolderCount = $Folders.Count
+        if ($FolderCount -gt 0) {
+            Write-Host "Found $FolderCount folder(s) to scan."  -ForegroundColor Green
+            Write-Host
+        }
+
+        if ($ScanRoots.Count -eq 0) {
+            throw "No folders matched: $Root"
+        }
+    } else {
+        if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
+            throw "Folder not found: $Root"
+        }
+        $Root = (Resolve-Path -LiteralPath $Root).Path
+        $ScanRoots = @($Root)
+    }
+    $FrameInput = Read-Host 'Frames to extract per movie (default is 25)'
 	[int]$FrameCount = 0
 
 	if ([string]::IsNullOrWhiteSpace($FrameInput)) {
@@ -93,7 +150,7 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
 		}
 		$FrameCount = $ParsedFrameCount
 	}
-
+    Write-Host
     $SkipAnswer = Read-Host 'Skip a movie if its output folder already exists? (Y/N)'
     $SkipExisting = $SkipAnswer -match '^(?i)y(es)?$'
 
@@ -103,9 +160,16 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
 
     $Extensions = @('.mp4', '.avi', '.mkv', '.mov', '.webm', '.flv', '.wmv', '.ts', '.m2ts', '.rm', '.rmvb')
     $ScanErrors = @()
-    $Videos = @(Get-ChildItem -LiteralPath $Root -File -Recurse -ErrorAction SilentlyContinue -ErrorVariable ScanErrors |
-        Where-Object { $Extensions -contains $_.Extension.ToLowerInvariant() } |
-        Sort-Object FullName)
+    $AllFiles = foreach ($ScanRoot in $ScanRoots) {
+        Get-ChildItem -LiteralPath $ScanRoot -File -Recurse `
+            -ErrorAction SilentlyContinue -ErrorVariable +ScanErrors
+    }
+
+    $Videos = @(
+        $AllFiles |
+            Where-Object { $Extensions -contains $_.Extension.ToLowerInvariant() } |
+            Sort-Object FullName -Unique
+    )
 
     foreach ($ScanError in $ScanErrors) {
         $Errors.Add([pscustomobject]@{
@@ -116,7 +180,7 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
     }
 
     $Total = $Videos.Count
-    Write-Host "Found $Total video file(s)."
+
 
     for ($FileIndex = 0; $FileIndex -lt $Total; $FileIndex++) {
         $Video = $Videos[$FileIndex]
@@ -124,7 +188,17 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
         $Extracted = 0
         $NalError = $false
 
+        Clear-Host
+        Write-Host
+        Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+        Write-Host '                  RUNNING SCRIPT                    ' -ForegroundColor Cyan
+        Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+        Write-Host
+        Write-Host "Found $Total video file(s)."
+        Write-Host
+        Show-RunningErrorCounts
         Write-Host "`nFile [$($FileIndex + 1)/$Total]: $($Video.FullName)"
+        Write-Host
 
         if ($SkipExisting -and (Test-Path -LiteralPath $OutputFolder -PathType Container)) {
             Write-Host "Skipping; output folder already exists: $OutputFolder"
@@ -178,9 +252,9 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
                 $TimeText = $SampleTime.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)
                 $ImagePath = Join-Path $OutputFolder "$($Video.BaseName)_$IndexText.jpg"
 
-                Write-Host -NoNewline 'Frame '
+                Write-Host -NoNewline 'Processing frame '
                 Write-Host -NoNewline "[$Index/$FrameCount]" -ForegroundColor Green
-                Write-Host " at $TimeText sec"
+                Write-Host " at $TimeText seconds"
 
                 $PreviousErrorActionPreference = $ErrorActionPreference
 				try {
@@ -205,7 +279,8 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
 						File = $Video.FullName
 						Detail = 'Incomplete video data.'
 					})
-					Write-Host 'Corrupt NAL data detected; skipping remaining samples for this movie.'
+                    Write-Host
+					Write-Host 'Corrupt NAL data detected; skipping remaining samples for this movie.' -ForegroundColor Red
 					break
 				}
 
@@ -259,10 +334,14 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
     $ExitCode = 1
     $Errors.Add([pscustomobject]@{
         Type = 'Script/setup error'
-        File = ''
+        File = 'None'
         Detail = $_.Exception.Message
     })
     Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host
+    Write-Host 'Press any key to continue...' -NoNewline
+    $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+    Write-Host
 } finally {
     $Timer.Stop()
     $Elapsed = $Timer.Elapsed
@@ -311,12 +390,12 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
                 $Report.Add("    File: $($Item.File)")
                 if ($Item.Detail) { $Report.Add("    Details: $($Item.Detail)") }
             }
+            $Report.Add('')
         }
     } else { $Report.Add('  None') }
 
     try {
         $Report | Set-Content -LiteralPath $LogPath -Encoding UTF8
-        Write-Host "`nLog written to: $LogPath"
         $FilesWithErrors = @(
 			$Errors |
 				Where-Object { -not [string]::IsNullOrWhiteSpace($_.File) } |
@@ -328,8 +407,15 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
 				Where-Object { $_.Type -eq 'Corrupt NAL data' -and -not [string]::IsNullOrWhiteSpace($_.File) } |
 				Select-Object -ExpandProperty File -Unique
 		).Count
-
+        Clear-Host
+        Write-Host
+        Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+        Write-Host '                       RESULTS                      ' -ForegroundColor Cyan
+        Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
+        Write-Host
 		Write-Host "[$($Processed.Count)/$TotalFiles] files processed; $($Skipped.Count) skipped; $FilesWithErrors files with errors; $FilesWithMajorErrors with major errors (NAL); runtime $ElapsedText."
+        Write-Host
+        Write-Host "Log written to: $LogPath" -ForegroundColor Gray
     } catch {
         Write-Host "Could not write the log file: $($_.Exception.Message)" -ForegroundColor Red
         $ExitCode = 1
