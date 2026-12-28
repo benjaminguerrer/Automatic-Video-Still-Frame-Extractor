@@ -1,4 +1,6 @@
-## Automatic Video Still Frame Extractor
+# Automatic Video Still Frame Extractor
+
+Disclaimer: AI was extensively used in the makings of these simple scripts, since I am not a coder.
 
 A simple script that looks recursively through a selected folder, looks for video files, and extracts a desired amount of stills evenly distributed across them. There's also another useful script inside the extracted\_frames folder, that immediately flattens all the exported still folders into one, allowing for an easier global visualization of the stills on the same place.
 
@@ -6,4 +8,8 @@ I made this script because I wanted to know which video files in my media librar
 
 Windows only.
 
-Disclaimer: AI was extensively used in the makings of this simple scripts, since I am not a coder.
+## Usage
+
+Just download the whole codebase and execute the run.bat file. If you wish to flatten the folders of the output, then you can go to the extracted_frames folder and execute the script FlattenFolders.bat
+
+
