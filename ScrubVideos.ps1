@@ -14,6 +14,7 @@ $Unprocessed = [System.Collections.Generic.List[string]]::new()
 $Incomplete = [System.Collections.Generic.List[object]]::new()
 $Complete = [System.Collections.Generic.List[string]]::new()
 $ExitCode = 0
+$RunStatus = 'Running'
 $Timer = [System.Diagnostics.Stopwatch]::StartNew()
 
 function Show-RunningErrorCounts {
@@ -31,8 +32,11 @@ function Show-RunningErrorCounts {
             } |
             Select-Object -ExpandProperty File -Unique
     ).Count
-
-    Write-Host "Errors so far: $ErrorFileCountNow files; $MajorErrorFileCountNow with major NAL errors." -ForegroundColor Red
+    if ($ErrorFileCountNow -eq 0) {
+        Write-Host "No previous errors." -ForegroundColor Green
+    } else {
+        Write-Host "Errors encountered so far: $ErrorFileCountNow files; $MajorErrorFileCountNow with major errors." -ForegroundColor Red
+    }
 }
 
 $LogStamp = Get-Date -Format 'yyyy-MM-dd-HH-mm-ss'
@@ -43,7 +47,7 @@ $LogsDirectory = Join-Path $LaunchDirectory 'logs'
 $LogPath = Join-Path $LogsDirectory "scrublog-$LogStamp.txt"
 $Suffix = 1
 while (Test-Path -LiteralPath $LogPath) {
-    $LogPath = Join-Path $LaunchDirectory "scrublog-$LogStamp-$Suffix.txt"
+    $LogPath = Join-Path $LogsDirectory "scrublog-$LogStamp-$Suffix.txt"
     $Suffix++
 }
 
@@ -151,7 +155,7 @@ if (-not $Root) {
 		$FrameCount = $ParsedFrameCount
 	}
     Write-Host
-    $SkipAnswer = Read-Host 'Skip a movie if its output folder already exists? (Y/N)'
+    $SkipAnswer = Read-Host 'Skip a movie if its output folder already contains JPG files? (Y/N)'
     $SkipExisting = $SkipAnswer -match '^(?i)y(es)?$'
 
     if (-not (Test-Path -LiteralPath $OutputDirectory)) {
@@ -184,7 +188,11 @@ if (-not $Root) {
 
     for ($FileIndex = 0; $FileIndex -lt $Total; $FileIndex++) {
         $Video = $Videos[$FileIndex]
-        $OutputFolder = Join-Path $OutputDirectory $Video.BaseName
+        $SafeFolderName = $Video.BaseName.TrimEnd([char[]]@(' ', '.'))
+        if ([string]::IsNullOrWhiteSpace($SafeFolderName)) {
+            $SafeFolderName = '_unnamed_video'
+        }
+        $OutputFolder = Join-Path $OutputDirectory $SafeFolderName
         $Extracted = 0
         $NalError = $false
 
@@ -196,17 +204,33 @@ if (-not $Root) {
         Write-Host
         Write-Host "Found $Total video file(s)."
         Write-Host
+        Write-Host "Skipped: $($Skipped.Count)"
+        Write-Host
         Show-RunningErrorCounts
+        Write-Host
+        Write-Host "Ctrl + C to abort" -ForegroundColor Yellow
         Write-Host "`nFile [$($FileIndex + 1)/$Total]: $($Video.FullName)"
         Write-Host
+        
 
-        if ($SkipExisting -and (Test-Path -LiteralPath $OutputFolder -PathType Container)) {
-            Write-Host "Skipping; output folder already exists: $OutputFolder"
-            $Skipped.Add($Video.FullName)
-            continue
-        }
+        
 
         try {
+            if (Test-Path -LiteralPath $OutputFolder -PathType Container) {
+                if ($SkipExisting) {
+                    $ExistingJpg = Get-ChildItem -LiteralPath $OutputFolder -File -Filter '*.jpg' `
+                        -ErrorAction SilentlyContinue |
+                        Select-Object -First 1
+
+                    if ($null -ne $ExistingJpg) {
+                        Write-Host "Skipping; JPG frames already exist: $OutputFolder"
+                        $Skipped.Add($Video.FullName)
+                        continue
+                    }
+                }
+            } else {
+                New-Item -ItemType Directory -Path $OutputFolder | Out-Null
+            }
             $ProbeOutput = @(& $FFprobe -v error -show_entries format=duration `
                 -of default=noprint_wrappers=1:nokey=1 $Video.FullName 2>&1)
             $ProbeExit = $LASTEXITCODE
@@ -232,10 +256,6 @@ if (-not $Root) {
                 continue
             }
 
-            if (-not (Test-Path -LiteralPath $OutputFolder)) {
-                New-Item -ItemType Directory -Path $OutputFolder | Out-Null
-            }
-
             $NamePrefix = "$($Video.BaseName)_"
             Get-ChildItem -LiteralPath $OutputFolder -File -Filter "$NamePrefix*.jpg" -ErrorAction SilentlyContinue |
                 Remove-Item -Force
@@ -254,7 +274,7 @@ if (-not $Root) {
 
                 Write-Host -NoNewline 'Processing frame '
                 Write-Host -NoNewline "[$Index/$FrameCount]" -ForegroundColor Green
-                Write-Host " at $TimeText seconds"
+                Write-Host " at $TimeText seconds" -NoNewline
 
                 $PreviousErrorActionPreference = $ErrorActionPreference
 				try {
@@ -277,7 +297,7 @@ if (-not $Root) {
 					$Errors.Add([pscustomobject]@{
 						Type = 'Corrupt NAL data'
 						File = $Video.FullName
-						Detail = 'Incomplete video data.'
+						Detail = 'Incomplete video data. Extracted only available frames.'
 					})
                     Write-Host
 					Write-Host 'Corrupt NAL data detected; skipping remaining samples for this movie.' -ForegroundColor Red
@@ -297,6 +317,7 @@ if (-not $Root) {
 						File = $Video.FullName
 						Detail = "Sample $Index at $TimeText sec: $Detail"
 					})
+                    Write-Host ' [Error]' -ForegroundColor Red
 					continue
 				}
 
@@ -330,7 +351,9 @@ if (-not $Root) {
             Write-Host "Could not process this file: $($_.Exception.Message)"
         }
     }
+    $RunStatus = 'Completed'
 } catch {
+    $RunStatus = 'Failed'
     $ExitCode = 1
     $Errors.Add([pscustomobject]@{
         Type = 'Script/setup error'
@@ -347,7 +370,9 @@ if (-not $Root) {
     $Elapsed = $Timer.Elapsed
     $ElapsedText = '{0:00}:{1:00}:{2:00}' -f [int]$Elapsed.TotalHours, $Elapsed.Minutes, $Elapsed.Seconds
     $TotalFiles = if ($Videos) { $Videos.Count } else { 0 }
-
+    if ($RunStatus -eq 'Running') {
+    $RunStatus = 'Interrupted or stopped before completion'
+}
     $Report = [System.Collections.Generic.List[string]]::new()
     $Report.Add('Video frame extraction scrub log')
     $Report.Add("Created: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
@@ -356,6 +381,7 @@ if (-not $Root) {
     $Report.Add("Requested frames per video: $FrameCount")
     $Report.Add('')
     $Report.Add("[$($Processed.Count)/$TotalFiles] files processed (at least one frame extracted)")
+    $Report.Add("Run status: $RunStatus")
     $Report.Add("Fully reached requested frame count: $($Complete.Count)")
     $Report.Add("Could not reach requested frame count: $($Incomplete.Count)")
     $Report.Add("Skipped due to existing output folder: $($Skipped.Count)")
@@ -385,10 +411,12 @@ if (-not $Root) {
     $Report.Add('Error types and affected files:')
     if ($Errors.Count) {
         foreach ($Group in ($Errors | Group-Object Type)) {
+            $Report.Add('')
             $Report.Add("  $($Group.Name):")
             foreach ($Item in $Group.Group) {
                 $Report.Add("    File: $($Item.File)")
                 if ($Item.Detail) { $Report.Add("    Details: $($Item.Detail)") }
+                $Report.Add('')
             }
             $Report.Add('')
         }
@@ -413,9 +441,16 @@ if (-not $Root) {
         Write-Host '                       RESULTS                      ' -ForegroundColor Cyan
         Write-Host '+--------------------------------------------------+' -ForegroundColor DarkCyan
         Write-Host
-		Write-Host "[$($Processed.Count)/$TotalFiles] files processed; $($Skipped.Count) skipped; $FilesWithErrors files with errors; $FilesWithMajorErrors with major errors (NAL); runtime $ElapsedText."
+        if ($RunStatus -eq 'Interrupted or stopped before completion') {
+            Write-Host "$RunStatus"  -ForegroundColor Red
+        } else {
+            Write-Host "$RunStatus"  -ForegroundColor Green
+        }
         Write-Host
-        Write-Host "Log written to: $LogPath" -ForegroundColor Gray
+		Write-Host "[$($Processed.Count)/$TotalFiles] file(s) processed; $($Skipped.Count) skipped; $FilesWithErrors file(s) with errors; $FilesWithMajorErrors major error(s); runtime $ElapsedText."
+        Write-Host
+        Write-Host "Log written to: $LogPath" -ForegroundColor Yellow
+        Write-Host
     } catch {
         Write-Host "Could not write the log file: $($_.Exception.Message)" -ForegroundColor Red
         $ExitCode = 1
