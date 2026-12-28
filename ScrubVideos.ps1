@@ -1,0 +1,302 @@
+﻿param([string]$Root)
+
+$ErrorActionPreference = 'Stop'
+$LaunchDirectory = (Get-Location).Path
+$ScriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
+$FFmpeg = Join-Path $ScriptDirectory 'ffmpeg.exe'
+$FFprobe = Join-Path $ScriptDirectory 'ffprobe.exe'
+$OutputDirectory = Join-Path $LaunchDirectory 'extracted_frames'
+
+$Errors = [System.Collections.Generic.List[object]]::new()
+$Processed = [System.Collections.Generic.List[string]]::new()
+$Skipped = [System.Collections.Generic.List[string]]::new()
+$Unprocessed = [System.Collections.Generic.List[string]]::new()
+$Incomplete = [System.Collections.Generic.List[object]]::new()
+$Complete = [System.Collections.Generic.List[string]]::new()
+$ExitCode = 0
+$Timer = [System.Diagnostics.Stopwatch]::StartNew()
+
+$LogStamp = Get-Date -Format 'yyyy-MM-dd-HH-mm-ss'
+$LogsDirectory = Join-Path $LaunchDirectory 'logs'
+	if (-not (Test-Path -LiteralPath $LogsDirectory)) {
+		New-Item -ItemType Directory -Path $LogsDirectory | Out-Null
+	}
+$LogPath = Join-Path $LogsDirectory "scrublog-$LogStamp.txt"
+$Suffix = 1
+while (Test-Path -LiteralPath $LogPath) {
+    $LogPath = Join-Path $LaunchDirectory "scrublog-$LogStamp-$Suffix.txt"
+    $Suffix++
+}
+
+try {
+    if (-not (Test-Path -LiteralPath $FFmpeg -PathType Leaf)) {
+        throw "Could not find ffmpeg.exe beside the script: $FFmpeg"
+    }
+    if (-not (Test-Path -LiteralPath $FFprobe -PathType Leaf)) {
+        throw "Could not find ffprobe.exe beside the script: $FFprobe"
+    }
+
+    if (-not $Root) {
+        $Root = Read-Host 'Folder to scan recursively'
+    }
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
+        throw "Folder not found: $Root"
+    }
+    $Root = (Resolve-Path -LiteralPath $Root).Path
+
+    $FrameInput = Read-Host 'Frames to extract per movie [25]'
+	[int]$FrameCount = 0
+
+	if ([string]::IsNullOrWhiteSpace($FrameInput)) {
+		$FrameCount = 25
+	} else {
+		[int]$ParsedFrameCount = 0
+		if (-not [int]::TryParse($FrameInput, [ref]$ParsedFrameCount) -or $ParsedFrameCount -lt 1) {
+			throw 'Enter a positive whole number of frames.'
+		}
+		$FrameCount = $ParsedFrameCount
+	}
+
+    $SkipAnswer = Read-Host 'Skip a movie if its output folder already exists? (Y/N)'
+    $SkipExisting = $SkipAnswer -match '^(?i)y(es)?$'
+
+    if (-not (Test-Path -LiteralPath $OutputDirectory)) {
+        New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
+    }
+
+    $Extensions = @('.mp4', '.avi', '.mkv', '.mov', '.webm', '.flv', '.wmv', '.ts', '.m2ts', '.rm', '.rmvb')
+    $ScanErrors = @()
+    $Videos = @(Get-ChildItem -LiteralPath $Root -File -Recurse -ErrorAction SilentlyContinue -ErrorVariable ScanErrors |
+        Where-Object { $Extensions -contains $_.Extension.ToLowerInvariant() } |
+        Sort-Object FullName)
+
+    foreach ($ScanError in $ScanErrors) {
+        $Errors.Add([pscustomobject]@{
+            Type = 'Folder scan error'
+            File = [string]$ScanError.TargetObject
+            Detail = $ScanError.Exception.Message
+        })
+    }
+
+    $Total = $Videos.Count
+    Write-Host "Found $Total video file(s)."
+
+    for ($FileIndex = 0; $FileIndex -lt $Total; $FileIndex++) {
+        $Video = $Videos[$FileIndex]
+        $OutputFolder = Join-Path $OutputDirectory $Video.BaseName
+        $Extracted = 0
+        $NalError = $false
+
+        Write-Host "`nFile [$($FileIndex + 1)/$Total]: $($Video.FullName)"
+
+        if ($SkipExisting -and (Test-Path -LiteralPath $OutputFolder -PathType Container)) {
+            Write-Host "Skipping; output folder already exists: $OutputFolder"
+            $Skipped.Add($Video.FullName)
+            continue
+        }
+
+        try {
+            $ProbeOutput = @(& $FFprobe -v error -show_entries format=duration `
+                -of default=noprint_wrappers=1:nokey=1 $Video.FullName 2>&1)
+            $ProbeExit = $LASTEXITCODE
+            $DurationText = (($ProbeOutput | ForEach-Object { "$_" }) -join '').Trim()
+            $Duration = 0.0
+
+            if ($ProbeExit -ne 0 -or
+                -not [double]::TryParse(
+                    $DurationText,
+                    [Globalization.NumberStyles]::Float,
+                    [Globalization.CultureInfo]::InvariantCulture,
+                    [ref]$Duration
+                ) -or $Duration -le 0) {
+                $Detail = (($ProbeOutput | ForEach-Object { "$_" }) -join ' ').Trim()
+                if (-not $Detail) { $Detail = 'Could not read a valid video duration.' }
+                $Errors.Add([pscustomobject]@{
+                    Type = 'ffprobe/duration error'
+                    File = $Video.FullName
+                    Detail = $Detail
+                })
+                $Unprocessed.Add($Video.FullName)
+                Write-Host 'Could not read video duration; skipping.'
+                continue
+            }
+
+            if (-not (Test-Path -LiteralPath $OutputFolder)) {
+                New-Item -ItemType Directory -Path $OutputFolder | Out-Null
+            }
+
+            $NamePrefix = "$($Video.BaseName)_"
+            Get-ChildItem -LiteralPath $OutputFolder -File -Filter "$NamePrefix*.jpg" -ErrorAction SilentlyContinue |
+                Remove-Item -Force
+
+            for ($Sample = 0; $Sample -lt $FrameCount; $Sample++) {
+                if ($FrameCount -eq 1) {
+                    $SampleTime = $Duration / 2
+                } else {
+                    $SampleTime = ([Math]::Max(0, $Duration - 0.5)) * $Sample / ($FrameCount - 1)
+                }
+
+                $Index = $Sample + 1
+                $IndexText = '{0:D3}' -f $Index
+                $TimeText = $SampleTime.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)
+                $ImagePath = Join-Path $OutputFolder "$($Video.BaseName)_$IndexText.jpg"
+
+                Write-Host -NoNewline 'Frame '
+                Write-Host -NoNewline "[$Index/$FrameCount]" -ForegroundColor Green
+                Write-Host " at $TimeText sec"
+
+                $PreviousErrorActionPreference = $ErrorActionPreference
+				try {
+					$ErrorActionPreference = 'Continue'
+					$FFmpegOutput = @(& $FFmpeg -y -hide_banner -loglevel warning `
+						-ss $TimeText -i $Video.FullName -frames:v 1 $ImagePath 2>&1 |
+						ForEach-Object { "$_" })
+					$FFmpegExit = $LASTEXITCODE
+				} finally {
+					$ErrorActionPreference = $PreviousErrorActionPreference
+				}
+
+				$HasNalError = ($FFmpegOutput -match 'Invalid NAL unit size|Error splitting the input into NAL units').Count -gt 0
+
+				if ($HasNalError) {
+					if (Test-Path -LiteralPath $ImagePath) {
+						Remove-Item -LiteralPath $ImagePath -Force
+					}
+					$NalError = $true
+					$Errors.Add([pscustomobject]@{
+						Type = 'Corrupt NAL data'
+						File = $Video.FullName
+						Detail = 'Incomplete video data.'
+					})
+					Write-Host 'Corrupt NAL data detected; skipping remaining samples for this movie.'
+					break
+				}
+
+				if ($FFmpegExit -ne 0 -or
+					-not (Test-Path -LiteralPath $ImagePath -PathType Leaf) -or
+					(Get-Item -LiteralPath $ImagePath).Length -eq 0) {
+					if (Test-Path -LiteralPath $ImagePath) {
+						Remove-Item -LiteralPath $ImagePath -Force
+					}
+					$Detail = ($FFmpegOutput -join ' ').Trim()
+					if (-not $Detail) { $Detail = "FFmpeg exit code: $FFmpegExit" }
+					$Errors.Add([pscustomobject]@{
+						Type = 'Frame extraction error'
+						File = $Video.FullName
+						Detail = "Sample $Index at $TimeText sec: $Detail"
+					})
+					continue
+				}
+
+				$Extracted++
+            }
+
+            if ($Extracted -gt 0) {
+                $Processed.Add($Video.FullName)
+                if ($Extracted -lt $FrameCount) {
+                    $Incomplete.Add([pscustomobject]@{
+                        File = $Video.FullName
+                        Extracted = $Extracted
+                        Requested = $FrameCount
+                        NAL = $NalError
+                    })
+                } else {
+                    $Complete.Add($Video.FullName)
+                }
+            } else {
+                $Unprocessed.Add($Video.FullName)
+            }
+        } catch {
+            $Errors.Add([pscustomobject]@{
+                Type = 'Processing error'
+                File = $Video.FullName
+                Detail = $_.Exception.Message
+            })
+            if (-not $Unprocessed.Contains($Video.FullName)) {
+                $Unprocessed.Add($Video.FullName)
+            }
+            Write-Host "Could not process this file: $($_.Exception.Message)"
+        }
+    }
+} catch {
+    $ExitCode = 1
+    $Errors.Add([pscustomobject]@{
+        Type = 'Script/setup error'
+        File = ''
+        Detail = $_.Exception.Message
+    })
+    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+} finally {
+    $Timer.Stop()
+    $Elapsed = $Timer.Elapsed
+    $ElapsedText = '{0:00}:{1:00}:{2:00}' -f [int]$Elapsed.TotalHours, $Elapsed.Minutes, $Elapsed.Seconds
+    $TotalFiles = if ($Videos) { $Videos.Count } else { 0 }
+
+    $Report = [System.Collections.Generic.List[string]]::new()
+    $Report.Add('Video frame extraction scrub log')
+    $Report.Add("Created: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+    $Report.Add("Scan folder: $Root")
+    $Report.Add("Output folder: $OutputDirectory")
+    $Report.Add("Requested frames per video: $FrameCount")
+    $Report.Add('')
+    $Report.Add("[$($Processed.Count)/$TotalFiles] files processed (at least one frame extracted)")
+    $Report.Add("Fully reached requested frame count: $($Complete.Count)")
+    $Report.Add("Could not reach requested frame count: $($Incomplete.Count)")
+    $Report.Add("Skipped due to existing output folder: $($Skipped.Count)")
+    $Report.Add("Could not be processed at all (zero frames): $($Unprocessed.Count)")
+    $Report.Add("Total runtime: $ElapsedText")
+    $Report.Add('')
+
+    $Report.Add('Files skipped:')
+    if ($Skipped.Count) { foreach ($Item in $Skipped) { $Report.Add("  $Item") } }
+    else { $Report.Add('  None') }
+
+    $Report.Add('')
+    $Report.Add('Files that could not be processed at all:')
+    if ($Unprocessed.Count) { foreach ($Item in $Unprocessed) { $Report.Add("  $Item") } }
+    else { $Report.Add('  None') }
+
+    $Report.Add('')
+    $Report.Add('Files with fewer frames than requested:')
+    if ($Incomplete.Count) {
+        foreach ($Item in $Incomplete) {
+            $Reason = if ($Item.NAL) { ' (NAL error stopped further samples)' } else { '' }
+            $Report.Add("  $($Item.File) - $($Item.Extracted)/$($Item.Requested)$Reason")
+        }
+    } else { $Report.Add('  None') }
+
+    $Report.Add('')
+    $Report.Add('Error types and affected files:')
+    if ($Errors.Count) {
+        foreach ($Group in ($Errors | Group-Object Type)) {
+            $Report.Add("  $($Group.Name):")
+            foreach ($Item in $Group.Group) {
+                $Report.Add("    File: $($Item.File)")
+                if ($Item.Detail) { $Report.Add("    Details: $($Item.Detail)") }
+            }
+        }
+    } else { $Report.Add('  None') }
+
+    try {
+        $Report | Set-Content -LiteralPath $LogPath -Encoding UTF8
+        Write-Host "`nLog written to: $LogPath"
+        $FilesWithErrors = @(
+			$Errors |
+				Where-Object { -not [string]::IsNullOrWhiteSpace($_.File) } |
+				Select-Object -ExpandProperty File -Unique
+		).Count
+
+		$FilesWithMajorErrors = @(
+			$Errors |
+				Where-Object { $_.Type -eq 'Corrupt NAL data' -and -not [string]::IsNullOrWhiteSpace($_.File) } |
+				Select-Object -ExpandProperty File -Unique
+		).Count
+
+		Write-Host "[$($Processed.Count)/$TotalFiles] files processed; $($Skipped.Count) skipped; $FilesWithErrors files with errors; $FilesWithMajorErrors with major errors (NAL); runtime $ElapsedText."
+    } catch {
+        Write-Host "Could not write the log file: $($_.Exception.Message)" -ForegroundColor Red
+        $ExitCode = 1
+    }
+}
+
+exit $ExitCode
