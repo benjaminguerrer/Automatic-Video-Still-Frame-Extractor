@@ -50,10 +50,12 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
     if ($HwAccelOptions.Count -eq 0) {
             Write-Host 'No hardware acceleration methods were reported.' -ForegroundColor Yellow
         } else {
+            Write-Host
             Write-Host 'Available hardware acceleration methods:'
             for ($OptionIndex = 0; $OptionIndex -lt $HwAccelOptions.Count; $OptionIndex++) {
                 Write-Host "$($OptionIndex + 1). $($HwAccelOptions[$OptionIndex])"
             }
+            Write-Host
 
             do {
                 $Selection = Read-Host 'Select a hardware acceleration method by number'
@@ -65,7 +67,9 @@ if ($EnableAnswer -match '^(?i)y(es)?$') {
 
             $SelectedHwAccel = $HwAccelOptions[$SelectedIndex - 1]
             $HwAccelArgs = @('-hwaccel', $SelectedHwAccel)
+            Write-Host
             Write-Host "Hardware acceleration enabled: $SelectedHwAccel"
+            Write-Host
         }
     }
 
