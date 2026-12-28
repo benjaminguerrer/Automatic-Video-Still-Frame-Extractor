@@ -36,6 +36,39 @@ try {
         throw "Could not find ffprobe.exe beside the script: $FFprobe"
     }
 
+    $HwAccelArgs = @()
+
+$EnableAnswer = Read-Host 'Enable hardware acceleration? (Y/N)'
+if ($EnableAnswer -match '^(?i)y(es)?$') {
+    $HwAccelOutput = @(& $FFmpeg -hide_banner -hwaccels 2>&1)
+    $HwAccelOptions = @(
+        $HwAccelOutput |
+            ForEach-Object { ($_ -as [string]).Trim() } |
+            Where-Object { $_ -and $_ -notmatch '^Hardware acceleration methods:' }
+    )
+
+    if ($HwAccelOptions.Count -eq 0) {
+            Write-Host 'No hardware acceleration methods were reported.' -ForegroundColor Yellow
+        } else {
+            Write-Host 'Available hardware acceleration methods:'
+            for ($OptionIndex = 0; $OptionIndex -lt $HwAccelOptions.Count; $OptionIndex++) {
+                Write-Host "$($OptionIndex + 1). $($HwAccelOptions[$OptionIndex])"
+            }
+
+            do {
+                $Selection = Read-Host 'Select a hardware acceleration method by number'
+                [int]$SelectedIndex = 0
+                $ValidSelection = [int]::TryParse($Selection, [ref]$SelectedIndex)
+            } while (-not $ValidSelection -or
+                    $SelectedIndex -lt 1 -or
+                    $SelectedIndex -gt $HwAccelOptions.Count)
+
+            $SelectedHwAccel = $HwAccelOptions[$SelectedIndex - 1]
+            $HwAccelArgs = @('-hwaccel', $SelectedHwAccel)
+            Write-Host "Hardware acceleration enabled: $SelectedHwAccel"
+        }
+    }
+
     if (-not $Root) {
         $Root = Read-Host 'Folder to scan recursively'
     }
@@ -149,7 +182,7 @@ try {
 				try {
 					$ErrorActionPreference = 'Continue'
 					$FFmpegOutput = @(& $FFmpeg -y -hide_banner -loglevel warning `
-						-ss $TimeText -i $Video.FullName -frames:v 1 $ImagePath 2>&1 |
+						@HwAccelArgs -ss $TimeText -i $Video.FullName -frames:v 1 $ImagePath 2>&1 |
 						ForEach-Object { "$_" })
 					$FFmpegExit = $LASTEXITCODE
 				} finally {
