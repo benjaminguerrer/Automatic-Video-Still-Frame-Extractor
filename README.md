@@ -10,4 +10,4 @@ Windows only.
 
 ## Usage
 
-Just download the whole codebase, extract it, download ffmpeg and ffprobe (https://ffbinaries.com/downloads) and place them inside the extracted codebase folder, and then execute the run.bat file. If you wish to flatten the folders of the output, then you can go to the extracted_frames folder and execute the script FlattenFolders.bat. The main run.bat rebuilds the script calling batrebuildtool.ps1, which is pretty usefull in case you accidentally delete the file while clearing out the output directory (...happened plenty of times to me).
+Simply execute the run.bat file. If you wish to flatten the folders of the output, then you can go to the extracted_frames folder and execute the script FlattenFolders.bat. The main run.bat rebuilds the FlattenFolders script by calling batrebuildtool.ps1, which is pretty useful in case you accidentally delete the file while clearing out the output directory (...happened plenty of times to me).
