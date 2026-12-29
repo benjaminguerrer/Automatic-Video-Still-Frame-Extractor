@@ -1,4 +1,7 @@
 
+$target = Join-Path $PSScriptRoot "extracted_frames\FlattenFolders.bat"
+
+$content = @'
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 title Extracted Frames - Folder Flattening
@@ -62,16 +65,24 @@ for /r "%ROOT%" %%F in (*) do (
     )
 )
 
+
 echo.
 echo ==========================================
 echo REMOVING EMPTY FOLDERS
 echo ==========================================
 echo.
 
-:: Remove empty directories, deepest first
-for /f "delims=" %%D in ('dir /ad /b /s "%ROOT%" ^| sort /r') do (
-    rd "%%D" 2>nul
-)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+ "$root = $env:ROOT; " ^
+ "$dirs = Get-ChildItem -LiteralPath $root -Directory -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending; " ^
+ "foreach ($dir in $dirs) { " ^
+ "  $item = Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1; " ^
+ "  if ($null -eq $item) { " ^
+ "    try { Remove-Item -LiteralPath $dir.FullName -Force -ErrorAction Stop; Write-Host ('[DELETED] ' + $dir.FullName) } " ^
+ "    catch { Write-Host ('[ERROR] ' + $dir.FullName) } " ^
+ "  } " ^
+ "  else { Write-Host ('[KEPT] ' + $dir.FullName + ' (not empty)') } " ^
+ "}"
 
 echo.
 echo ==========================================
@@ -86,3 +97,12 @@ echo ==========================================
 echo           OPERATION COMPLETED
 echo ==========================================
 echo.
+'@
+
+[System.IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
+
+[System.IO.File]::WriteAllText(
+    $target,
+    $content,
+    [System.Text.Encoding]::Default
+)

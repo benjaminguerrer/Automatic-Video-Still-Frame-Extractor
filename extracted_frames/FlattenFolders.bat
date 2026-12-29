@@ -1,4 +1,3 @@
-
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 title Extracted Frames - Folder Flattening
@@ -9,7 +8,7 @@ set "ROOT=%~dp0"
 :: Remove trailing backslash
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 
-:: SAFETY CHECK: Parent folder must be named extracted_frames
+:: SAFETY CHECK: Script must be directly inside extracted_frames
 for %%A in ("%ROOT%") do set "FOLDER_NAME=%%~nxA"
 
 if /i not "!FOLDER_NAME!"=="extracted_frames" (
@@ -18,8 +17,8 @@ if /i not "!FOLDER_NAME!"=="extracted_frames" (
     echo              ABORTED
     echo ==========================================
     echo.
-    echo This script can only run inside the folder
-    echo named extracted_frames.
+    echo This script can only run directly inside
+    echo a folder named extracted_frames.
     echo.
     echo Current folder: %ROOT%
     echo.
@@ -27,7 +26,6 @@ if /i not "!FOLDER_NAME!"=="extracted_frames" (
     exit /b 1
 )
 
-:: Operate inside extracted_frames
 cd /d "%ROOT%"
 
 echo.
@@ -39,7 +37,6 @@ echo Working directory:
 echo %ROOT%
 echo.
 
-:: Move all files recursively
 echo ==========================================
 echo MOVING FILES
 echo ==========================================
@@ -68,10 +65,17 @@ echo REMOVING EMPTY FOLDERS
 echo ==========================================
 echo.
 
-:: Remove empty directories, deepest first
-for /f "delims=" %%D in ('dir /ad /b /s "%ROOT%" ^| sort /r') do (
-    rd "%%D" 2>nul
-)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+ "$root = $env:ROOT; " ^
+ "$dirs = Get-ChildItem -LiteralPath $root -Directory -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending; " ^
+ "foreach ($dir in $dirs) { " ^
+ "  $item = Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1; " ^
+ "  if ($null -eq $item) { " ^
+ "    try { Remove-Item -LiteralPath $dir.FullName -Force -ErrorAction Stop; Write-Host ('[DELETED] ' + $dir.FullName) } " ^
+ "    catch { Write-Host ('[ERROR] ' + $dir.FullName) } " ^
+ "  } " ^
+ "  else { Write-Host ('[KEPT] ' + $dir.FullName + ' (not empty)') } " ^
+ "}"
 
 echo.
 echo ==========================================
@@ -86,3 +90,4 @@ echo ==========================================
 echo           OPERATION COMPLETED
 echo ==========================================
 echo.
+pause
