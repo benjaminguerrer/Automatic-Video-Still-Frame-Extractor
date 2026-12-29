@@ -35,7 +35,7 @@ function Show-RunningErrorCounts {
     if ($ErrorFileCountNow -eq 0) {
         Write-Host "No previous errors." -ForegroundColor Green
     } else {
-        Write-Host "Errors encountered so far: $ErrorFileCountNow files; $MajorErrorFileCountNow with major errors." -ForegroundColor Red
+        Write-Host "File(s) with errors: $ErrorFileCountNow file(s); $MajorErrorFileCountNow with major errors." -ForegroundColor Red
     }
 }
 
@@ -307,20 +307,21 @@ if (-not $Root) {
 				if ($FFmpegExit -ne 0 -or
 					-not (Test-Path -LiteralPath $ImagePath -PathType Leaf) -or
 					(Get-Item -LiteralPath $ImagePath).Length -eq 0) {
-					if (Test-Path -LiteralPath $ImagePath) {
-						Remove-Item -LiteralPath $ImagePath -Force
-					}
-					$Detail = ($FFmpegOutput -join ' ').Trim()
-					if (-not $Detail) { $Detail = "FFmpeg exit code: $FFmpegExit" }
-					$Errors.Add([pscustomobject]@{
-						Type = 'Frame extraction error'
-						File = $Video.FullName
-						Detail = "Sample $Index at $TimeText sec: $Detail"
-					})
-                    Write-Host ' [Error]' -ForegroundColor Red
+                        if (Test-Path -LiteralPath $ImagePath) {
+                            Remove-Item -LiteralPath $ImagePath -Force
+                        }
+                        $Detail = ($FFmpegOutput -join ' ').Trim()
+                        if (-not $Detail) { $Detail = "FFmpeg exit code: $FFmpegExit" }
+                        $Errors.Add([pscustomobject]@{
+                            Type = 'Frame extraction error'
+                            File = $Video.FullName
+                            Detail = "Sample $Index at $TimeText sec: $Detail"
+                        })
+                    Write-Host -NoNewline " [Error]" -ForegroundColor Red
+                    Write-Host
 					continue
 				}
-
+                Write-Host
 				$Extracted++
             }
 
