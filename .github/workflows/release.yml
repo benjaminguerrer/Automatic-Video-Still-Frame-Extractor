@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME
-          $archive = "Source-$version.zip"
+          $archive = "Automatic.Video.Still.Frame.Extractor-$version.zip"
 
           git archive --format=zip --output="$archive" HEAD
 
