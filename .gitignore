@@ -1,4 +1,3 @@
-*.exe
 *.jpg
 extracted_frames/*/
 logs/*.txt
