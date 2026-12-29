@@ -10,4 +10,4 @@ Windows only.
 
 ## Usage
 
-Simply execute the run.bat file. If you wish to flatten the folders of the output, then you can go to the extracted_frames folder and execute the script FlattenFolders.bat. The main run.bat rebuilds the FlattenFolders script by calling batrebuildtool.ps1, which is pretty useful in case you accidentally delete the file while clearing out the output directory (...happened plenty of times to me).
+Ffmpeg and ffprobe v6.1 executables are already included in the repo, so simply execute the run.bat file. If you wish to flatten the folders of the output, then you can go to the extracted_frames folder and execute the script FlattenFolders.bat. The main run.bat rebuilds the FlattenFolders script by calling batrebuildtool.ps1, which is pretty useful in case you accidentally delete the file while clearing out the output directory (...happened plenty of times to me).
